@@ -3,6 +3,7 @@ const Router = require("./router");
 const Env = {
   STRAVA_ID: globalThis.STRAVA_ID,
   STRAVA_SESSION: globalThis.STRAVA_SESSION,
+  STRAVA_CF_COOKIES: globalThis.STRAVA_CF_COOKIES,
   TILE_CACHE_SECS: +TILE_CACHE_SECS || 0,
   ALLOWED_ORIGINS: (globalThis.ALLOWED_ORIGINS || "*").split(","),
 };
@@ -54,139 +55,14 @@ Global Heatmap
 
       colors: mobileblue, orange, hot, blue, bluered, purple, gray
   activities: all, ride, winter, run, water, ...
-
-
-Personal Heatmap
-       512px: /personal/:color/:activity/{z}/{x}/{y}.png
-      1024px: /personal/:color/:activity/{z}/{x}/{y}@2x.png
-
-      colors: orange, hot, blue, bluered, purple, gray
-  activities: all, ride, winter, run, water, ...
-
-
-Additional Activity Types
-    sport_AlpineSki
-    sport_BackcountrySki
-    sport_Badminton
-    sport_Canoeing
-    sport_EBikeRide
-    sport_EMountainBikeRide
-    sport_Golf
-    sport_GravelRide
-    sport_Handcycle
-    sport_Hike
-    sport_IceSkate
-    sport_InlineSkate
-    sport_Kayaking
-    sport_Kitesurf
-    sport_MountainBikeRide
-    sport_NordicSki
-    sport_Pickleball
-    sport_Ride
-    sport_RockClimbing
-    sport_RollerSki
-    sport_Rowing
-    sport_Run
-    sport_Sail
-    sport_Skateboard
-    sport_Snowboard
-    sport_Snowshoe
-    sport_Soccer
-    sport_StandUpPaddling
-    sport_Surfing
-    sport_Swim
-    sport_Tennis
-    sport_TrailRun
-    sport_Velomobile
-    sport_VirtualRide
-    sport_VirtualRow
-    sport_VirtualRun
-    sport_Walk
-    sport_Wheelchair
-    sport_Windsurf
 `);
 }
 
-async function refreshCloudFrontCookies() {
-  const resp = await fetch("https://www.strava.com/maps/global-heatmap", {
-    headers: {
-      Cookie: `_strava4_session=${Env.STRAVA_SESSION}`,
-      "User-Agent": BROWSER_UA,
-      Accept:
-        "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-      "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
-      Referer: "https://www.strava.com/",
-      Origin: "https://www.strava.com",
-    },
-    redirect: "manual",
-  });
-
-  const cookieNames = [
-    "CloudFront-Key-Pair-Id",
-    "CloudFront-Policy",
-    "CloudFront-Signature",
-    "_strava_idcf",
-  ];
-
-  const cookies = {};
-  let expiry = 0;
-
-  for (const header of resp.headers.getAll("set-cookie")) {
-    const match = header.match(/^([^=]+)=([^;]*)/);
-    if (!match) continue;
-    const [_, name, value] = match;
-
-    if (value && cookieNames.includes(name)) {
-      cookies[name] = value;
-    } else if (name === "_strava_CloudFront-Expires" && value) {
-      expiry = parseInt(value, 10);
-    }
+async function getCloudFrontCookies() {
+  if (Env.STRAVA_CF_COOKIES && Env.STRAVA_CF_COOKIES.trim().length > 0) {
+    return Env.STRAVA_CF_COOKIES.trim();
   }
-
-  if (cookieNames.some((name) => !cookies[name])) {
-    throw new Error(
-      `Failed to obtain CloudFront cookies from Strava (HTTP ${resp.status}) — session may be invalid or blocked`,
-    );
-  }
-
-  const cookieStr = Object.entries(cookies)
-    .map(([k, v]) => `${k}=${v}`)
-    .join("; ");
-
-  return { cookies: cookieStr, expiry };
-}
-
-const KV_KEY = "strava_cloudfront_cookies";
-const REFRESH_BUFFER_MS = 5 * 60 * 1000;
-
-let COOKIE_CACHE = null;
-
-async function getCloudFrontCookies(event) {
-  const now = Date.now();
-
-  if (COOKIE_CACHE && COOKIE_CACHE.expiry > now + REFRESH_BUFFER_MS) {
-    return COOKIE_CACHE.cookies;
-  }
-
-  const fromKv = await STRAVA_HEATMAP_PROXY_COOKIES.get(KV_KEY, {
-    type: "json",
-  });
-
-  if (fromKv && fromKv.expiry && fromKv.expiry > now + REFRESH_BUFFER_MS) {
-    COOKIE_CACHE = fromKv;
-    return COOKIE_CACHE.cookies;
-  }
-
-  COOKIE_CACHE = await refreshCloudFrontCookies();
-
-  const ttlSecs = Math.max(Math.floor((COOKIE_CACHE.expiry - now) / 1000), 60);
-  event.waitUntil(
-    STRAVA_HEATMAP_PROXY_COOKIES.put(KV_KEY, JSON.stringify(COOKIE_CACHE), {
-      expirationTtl: ttlSecs,
-    }),
-  );
-
-  return COOKIE_CACHE.cookies;
+  throw new Error("Missing STRAVA_CF_COOKIES secret in GitHub");
 }
 
 const PERSONAL_MAP_URL =
@@ -238,7 +114,7 @@ async function handleTileProxyRequest(request, event) {
   const baseUrl = kind === "personal" ? PERSONAL_MAP_URL : GLOBAL_MAP_URL;
   const proxyUrl = baseUrl.replace(/\{(\w+)\}/g, (_, key) => data[key]);
 
-  let cookies = await getCloudFrontCookies(event);
+  let cookies = await getCloudFrontCookies();
 
   if (kind === "personal") {
     cookies += `; _strava4_session=${Env.STRAVA_SESSION}`;
