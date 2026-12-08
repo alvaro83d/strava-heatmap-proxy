@@ -1,17 +1,14 @@
 const Router = require("./router");
 
-// The Cloudflare worker runtime populates these globals.
-//
-// `globalThis` solves the chicken-and-egg problem of not being able to deploy
-// the worker without the secret defined, and not being able to define the secret
-// without the working already being deployed. See here for more context:
-// https://github.com/cloudflare/wrangler/issues/1418
 const Env = {
   STRAVA_ID: globalThis.STRAVA_ID,
   STRAVA_SESSION: globalThis.STRAVA_SESSION,
   TILE_CACHE_SECS: +TILE_CACHE_SECS || 0,
   ALLOWED_ORIGINS: (globalThis.ALLOWED_ORIGINS || "*").split(","),
 };
+
+const BROWSER_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 addEventListener("fetch", (event) => {
   event.respondWith(handleRequest(event));
@@ -110,11 +107,14 @@ Additional Activity Types
 `);
 }
 
-// Exchange our session cookie for fresh CloudFront credentials via /maps.
 async function refreshCloudFrontCookies() {
-  const resp = await fetch("https://www.strava.com/maps", {
+  const resp = await fetch("https://www.strava.com/maps/global-heatmap", {
     headers: {
       Cookie: `_strava4_session=${Env.STRAVA_SESSION}`,
+      "User-Agent": BROWSER_UA,
+      Accept:
+        "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+      "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
       Referer: "https://www.strava.com/",
       Origin: "https://www.strava.com",
     },
@@ -145,7 +145,7 @@ async function refreshCloudFrontCookies() {
 
   if (cookieNames.some((name) => !cookies[name])) {
     throw new Error(
-      "Failed to obtain CloudFront cookies from Strava — session may be invalid",
+      `Failed to obtain CloudFront cookies from Strava (HTTP ${resp.status}) — session may be invalid or blocked`,
     );
   }
 
@@ -157,12 +157,10 @@ async function refreshCloudFrontCookies() {
 }
 
 const KV_KEY = "strava_cloudfront_cookies";
-const REFRESH_BUFFER_MS = 5 * 60 * 1000; // refresh 5 minutes before expiry
+const REFRESH_BUFFER_MS = 5 * 60 * 1000;
 
-// in-memory cache, persists across requests within an isolate
 let COOKIE_CACHE = null;
 
-// Get valid CloudFront cookies, refreshing if needed.
 async function getCloudFrontCookies(event) {
   const now = Date.now();
 
@@ -201,7 +199,6 @@ const GLOBAL_MAP_URL =
   "https://content-a.strava.com/" +
   "identified/globalheat/{activity}/{color}/{z}/{x}/{y}{res}.png?v=19{qs}";
 
-// Proxy requests from /kind/color/activity/z/x/y(?@2x).png to baseUrl
 async function handleTileProxyRequest(request, event) {
   const url = new URL(request.url);
 
@@ -234,31 +231,34 @@ async function handleTileProxyRequest(request, event) {
     x,
     y,
     z,
-    // "@small" and "@2x" as part of the URL don't map 1:1 to Strava's API.
     res: res === "@small" ? "" : res || "",
     qs: res === "@small" ? "&px=256" : "",
   };
 
   const baseUrl = kind === "personal" ? PERSONAL_MAP_URL : GLOBAL_MAP_URL;
-  // replace templated data in base URL
   const proxyUrl = baseUrl.replace(/\{(\w+)\}/g, (_, key) => data[key]);
 
   let cookies = await getCloudFrontCookies(event);
 
-  // Personal heatmap needs the session cookie as well
   if (kind === "personal") {
     cookies += `; _strava4_session=${Env.STRAVA_SESSION}`;
   }
 
   const proxiedRequest = new Request(proxyUrl, {
     method: "GET",
-    headers: new Headers({ Cookie: cookies }),
+    headers: new Headers({
+      Cookie: cookies,
+      "User-Agent": BROWSER_UA,
+      Referer: "https://www.strava.com/",
+    }),
   });
 
   let response = await fetch(proxiedRequest);
   response = new Response(await response.arrayBuffer(), response);
 
-  response.headers.append("Access-Control-Allow-Origin", origin);
+  if (origin) {
+    response.headers.append("Access-Control-Allow-Origin", origin);
+  }
 
   return response;
 }
